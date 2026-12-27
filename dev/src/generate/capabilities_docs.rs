@@ -35,6 +35,8 @@ use syn::{
 use super::capability::{self, ManifestEntry, ManifestKind};
 use super::parser::Services;
 
+const STANDARD_S3_BUCKETS: &str = "Standard S3 buckets (not S3 Express One Zone)";
+
 const SUMMARY_FIELDS: &[&str] = &[
     "stat",
     "read",
@@ -326,6 +328,12 @@ fn parse_declaration(
             ManifestKind::Bit { index } => {
                 debug_assert!(*index < 128);
                 let doc = match (rel_path, field, service) {
+                    ("rust/services/s3/src/backend.rs", _, preset)
+                        if extract_field_or_ident(value).as_deref() == Some("s3_can_version") =>
+                    {
+                        (preset != "garage")
+                            .then(|| NativeBoolDoc::Conditional(STANDARD_S3_BUCKETS.to_string()))
+                    }
                     ("rust/services/s3/src/backend.rs", "write_with_checksum", preset)
                         if preset != "s3" =>
                     {
@@ -612,7 +620,7 @@ fn describe_bool_condition(expr: &Expr, rel_path: &str) -> Result<String> {
                 );
             };
             match ident.as_str() {
-                "is_s3_express" => Ok("Standard S3 buckets (not S3 Express One Zone)".to_string()),
+                "is_s3_express" => Ok(STANDARD_S3_BUCKETS.to_string()),
                 "is_bucket" => Ok("Git-backed Hugging Face repositories".to_string()),
                 _ => Ok(format!("When `{ident}` is disabled")),
             }
@@ -1003,6 +1011,10 @@ mod tests {
                 "General-purpose S3 buckets".to_string()
             ))
         );
+        let garage = out.services.iter().find(|s| s.scheme == "garage").unwrap();
+        assert!(!garage.native.contains_key("delete_with_version"));
+        assert!(!garage.native.contains_key("restore"));
+        assert!(garage.native.contains_key("list_with_recursive"));
         for scheme in ["minio", "seaweedfs"] {
             let preset = out.services.iter().find(|s| s.scheme == scheme).unwrap();
             assert!(

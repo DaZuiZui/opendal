@@ -1012,8 +1012,23 @@ mod tests {
             ))
         );
         let garage = out.services.iter().find(|s| s.scheme == "garage").unwrap();
-        assert!(!garage.native.contains_key("delete_with_version"));
-        assert!(!garage.native.contains_key("restore"));
+        for field in [
+            "stat_with_version",
+            "read_with_version",
+            "delete_with_version",
+        ] {
+            assert!(!garage.native.contains_key(field), "{field}");
+        }
+        for field in [
+            "copy_with_source_version",
+            "list_with_versions",
+            "list_with_deleted",
+            "restore",
+            "restore_with_version",
+            "restore_with_if_not_exists",
+        ] {
+            assert_eq!(garage.native.get(field), s3.native.get(field), "{field}");
+        }
         assert!(garage.native.contains_key("list_with_recursive"));
         for scheme in ["minio", "seaweedfs"] {
             let preset = out.services.iter().find(|s| s.scheme == scheme).unwrap();

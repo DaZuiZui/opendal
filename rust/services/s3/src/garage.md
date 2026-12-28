@@ -20,9 +20,11 @@ and [S3 client setup](https://garagehq.deuxfleurs.fr/documentation/connect/cli/)
 Pass the provider’s access key ID and secret access key together, or supply them
 through the AWS credential environment variables or shared credentials file.
 
-Garage does not support object versioning or restore. The Garage preset rejects
-these operations with `ErrorKind::Unsupported`. Garage can ignore a version ID,
-so a versioned delete could otherwise remove the current object. See the
+Garage 2.6.0 ignores the version ID on `stat`, `read`, and `delete`. A delete
+can remove the current object even when the requested version does not exist.
+The `garage` preset returns `ErrorKind::Unsupported` for these three operations
+when a version is specified. For version listings, copies from a specific
+version, and restores, OpenDAL reports the errors returned by Garage. See the
 [Garage S3 compatibility table](https://garagehq.deuxfleurs.fr/documentation/reference-manual/s3-compatibility/)
 for the available operations.
 

@@ -1252,7 +1252,7 @@ impl S3Builder {
         // S3 CreateMultipartUpload does not support MD5 checksum_algorithm;
         // only single-shot PutObject supports Content-MD5.
         let s3_write_can_multi = !matches!(checksum_algorithm, Some(ChecksumAlgorithm::Md5));
-        // Garage can silently apply a versioned request to the current object.
+        // Garage 2.6.0 silently applies versioned HEAD, GET and DELETE to the current object.
         let s3_can_version = !is_s3_express && scheme != crate::GARAGE_SCHEME;
         let s3_can_checksum = if is_s3_express {
             scheme == S3_SCHEME && !config.skip_signature
@@ -1313,7 +1313,7 @@ impl S3Builder {
             .with_copy_can_multi(true)
             .with_copy_with_if_not_exists(true)
             .with_copy_with_if_match(true)
-            .with_copy_with_source_version(s3_can_version)
+            .with_copy_with_source_version(!is_s3_express)
             .with_copy_with_user_metadata(true)
             .with_copy_with_replace_metadata(true)
             // The min multipart size of S3 is 5 MiB.
@@ -1324,14 +1324,14 @@ impl S3Builder {
             //
             // ref: <https://docs.aws.amazon.com/AmazonS3/latest/userguide/qfacts.html>
             .with_copy_multi_max_size(Some(5 * 1024 * 1024 * 1024))
-            .with_restore(s3_can_version)
-            .with_restore_with_version(s3_can_version)
-            .with_restore_with_if_not_exists(s3_can_version)
+            .with_restore(!is_s3_express)
+            .with_restore_with_version(!is_s3_express)
+            .with_restore_with_if_not_exists(!is_s3_express)
             .with_list(true)
             .with_list_with_start_after(!is_s3_express)
             .with_list_with_recursive(!is_s3_express)
-            .with_list_with_versions(s3_can_version)
-            .with_list_with_deleted(s3_can_version)
+            .with_list_with_versions(!is_s3_express)
+            .with_list_with_deleted(!is_s3_express)
             .with_presign_stat(true)
             .with_presign_read(true)
             .with_presign_write(true)
@@ -4707,12 +4707,12 @@ mod tests {
         assert!(!capability.stat_with_version());
         assert!(!capability.read_with_version());
         assert!(!capability.delete_with_version());
-        assert!(!capability.copy_with_source_version());
-        assert!(!capability.list_with_versions());
-        assert!(!capability.list_with_deleted());
-        assert!(!capability.restore());
-        assert!(!capability.restore_with_version());
-        assert!(!capability.restore_with_if_not_exists());
+        assert!(capability.copy_with_source_version());
+        assert!(capability.list_with_versions());
+        assert!(capability.list_with_deleted());
+        assert!(capability.restore());
+        assert!(capability.restore_with_version());
+        assert!(capability.restore_with_if_not_exists());
         assert!(capability.list_with_start_after());
         assert!(capability.list_with_recursive());
         Ok(())

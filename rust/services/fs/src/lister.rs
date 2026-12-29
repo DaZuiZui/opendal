@@ -24,6 +24,7 @@ use opendal_core::EntryMode;
 use opendal_core::ErrorKind;
 use opendal_core::MetadataBuilder;
 use opendal_core::Result;
+use opendal_core::Timestamp;
 use opendal_core::raw::*;
 use tokio::fs::{DirEntry, ReadDir};
 
@@ -439,7 +440,7 @@ impl RawDirEntry {
             EntryMode::DIR => MetadataBuilder::dir(),
             EntryMode::Unknown => MetadataBuilder::unknown(),
         };
-        metadata.last_modified(Timestamp::try_from(last_modified)?);
+        metadata.last_modified(Timestamp::try_from(last_modified).map_err(new_timestamp_error)?);
         Ok(Some(oio::Entry::new(&self.path, metadata.build())))
     }
 }
@@ -1022,10 +1023,11 @@ mod glob_tests {
                 .with_list(true)
                 .with_list_with_glob(true)
                 .with_list_with_start_after(true),
-            ListOptions {
-                glob: Some("keep*/*.jpg".to_string()),
-                start_after: Some(String::new()),
-                ..Default::default()
+            {
+                let mut options = ListOptions::default();
+                options.glob = Some("keep*/*.jpg".to_string());
+                options.start_after = Some(String::new());
+                options
             },
         )
         .unwrap();

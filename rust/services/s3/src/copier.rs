@@ -137,11 +137,9 @@ impl oio::MultipartCopy for S3Copier {
             return Ok(metadata.clone());
         }
 
-        let args = options::StatOptions {
-            version: self.args.source_version().map(str::to_owned),
-            ..Default::default()
-        }
-        .into();
+        let mut options = options::StatOptions::default();
+        options.version = self.args.source_version().map(str::to_owned);
+        let args = options.into();
 
         let resp = self
             .core
@@ -217,7 +215,7 @@ impl oio::MultipartCopy for S3Copier {
                 };
                 meta.etag(&result.etag);
                 if !result.last_modified.is_empty() {
-                    meta.last_modified(result.last_modified.parse()?);
+                    meta.last_modified(parse_timestamp(&result.last_modified)?);
                 }
                 if let Some(version) = version {
                     meta.version(&version);

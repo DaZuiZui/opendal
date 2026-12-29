@@ -15,11 +15,15 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Options module provides options definitions for operations.
+//! Options for storage operations.
+//!
+//! Create options with `Default::default()` and assign the public fields you
+//! need. These structs are non-exhaustive so new options can be added over time.
 
 use crate::Metadata;
+use crate::Timestamp;
 use crate::WriteChecksum;
-use crate::raw::{Duration, Timestamp};
+use crate::raw::Duration;
 use crate::types::BytesRange;
 use std::collections::HashMap;
 
@@ -43,6 +47,7 @@ use std::collections::HashMap;
 /// See the [conditional operation specification][crate::docs::specs::conditional_operations]
 /// for the complete cross-operation contract.
 #[derive(Debug, Clone, Default, Eq, PartialEq)]
+#[non_exhaustive]
 pub struct DeleteOptions {
     /// Delete the given version of the file instead of the current one.
     ///
@@ -132,6 +137,7 @@ pub struct DeleteOptions {
 /// # Groups
 /// - Execution: `concurrent`.
 #[derive(Debug, Clone, Default, Eq, PartialEq)]
+#[non_exhaustive]
 pub struct DeleterOptions {
     /// Maximum number of in-flight backend tasks.
     ///
@@ -151,7 +157,8 @@ pub struct DeleterOptions {
 ///
 /// The operation fails with [`crate::ErrorKind::Unsupported`] when an option
 /// requires a capability that the operator lacks.
-#[derive(Debug, Clone, Default, Eq, PartialEq)]
+#[derive(Clone, Default, Eq, PartialEq)]
+#[non_exhaustive]
 pub struct ListOptions {
     /// Maximum results per request (backend hint) to control memory and throttling.
     pub limit: Option<usize>,
@@ -161,6 +168,13 @@ pub struct ListOptions {
     ///
     /// Setting this requires [`Capability::list_with_start_after`](crate::Capability::list_with_start_after).
     pub start_after: Option<String>,
+    /// Opaque checkpoint returned by [`crate::Lister::resume_token`].
+    ///
+    /// Reuse the same service, path and listing options, omitting `start_after`.
+    /// Combining both returns [`crate::ErrorKind::ConfigInvalid`]. Requires
+    /// [`crate::Capability::list_with_resume_token`]. Unsupported modes such
+    /// as simulated glob or recursive traversal return [`crate::ErrorKind::Unsupported`].
+    pub resume_token: Option<String>,
     /// Whether to list recursively under the prefix; default `false`.
     ///
     /// Setting this option to `true` requires the operator's effective
@@ -205,6 +219,23 @@ pub struct ListOptions {
     pub glob: Option<String>,
 }
 
+impl std::fmt::Debug for ListOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ListOptions")
+            .field("limit", &self.limit)
+            .field("start_after", &self.start_after)
+            .field(
+                "resume_token",
+                &self.resume_token.as_ref().map(|_| "<redacted>"),
+            )
+            .field("recursive", &self.recursive)
+            .field("versions", &self.versions)
+            .field("deleted", &self.deleted)
+            .field("glob", &self.glob)
+            .finish()
+    }
+}
+
 /// Options for read operations.
 ///
 /// Each condition checks the file being read, and every condition must hold
@@ -221,6 +252,7 @@ pub struct ListOptions {
 /// See the [conditional operation specification][crate::docs::specs::conditional_operations]
 /// for the complete cross-operation contract.
 #[derive(Debug, Clone, Default, Eq, PartialEq)]
+#[non_exhaustive]
 pub struct ReadOptions {
     /// Set `range` for this operation.
     ///
@@ -399,6 +431,7 @@ pub struct ReadOptions {
 /// See the [conditional operation specification][crate::docs::specs::conditional_operations]
 /// for the complete cross-operation contract.
 #[derive(Debug, Clone, Default, Eq, PartialEq)]
+#[non_exhaustive]
 pub struct ReaderOptions {
     /// Read the given version of the file instead of the current one.
     ///
@@ -535,6 +568,7 @@ const DEFAULT_FETCH_GAP: usize = 1024 * 1024;
 
 /// Options for multi-range fetches on a [`crate::Reader`].
 #[derive(Debug, Clone, Eq, PartialEq)]
+#[non_exhaustive]
 pub struct FetchOptions {
     /// Maximum number of unrequested bytes between ranges to merge, inclusive.
     ///
@@ -566,6 +600,7 @@ impl Default for FetchOptions {
 /// See the [conditional operation specification][crate::docs::specs::conditional_operations]
 /// for the complete cross-operation contract.
 #[derive(Debug, Clone, Default, Eq, PartialEq)]
+#[non_exhaustive]
 pub struct StatOptions {
     /// Stat the given version of the file instead of the current one.
     ///
@@ -685,8 +720,17 @@ pub struct StatOptions {
 ///
 /// See the [conditional operation specification][crate::docs::specs::conditional_operations]
 /// for the complete cross-operation contract.
-#[derive(Debug, Clone, Default, Eq, PartialEq)]
+#[derive(Clone, Default, Eq, PartialEq)]
+#[non_exhaustive]
 pub struct WriteOptions {
+    /// Opaque checkpoint from [`crate::Writer::resume_token`]. Keep it private.
+    /// Reopen the same path with matching options and seek the source to the
+    /// new writer's position. A buffered single-shot write supplies the suffix.
+    /// Requires [`crate::Capability::write_with_resume_token`]. Missing sessions
+    /// return [`crate::ErrorKind::NotFound`]. Append conflicts with this option
+    /// ([`crate::ErrorKind::ConfigInvalid`]). Presigning and reader inputs
+    /// return [`crate::ErrorKind::Unsupported`].
+    pub resume_token: Option<String>,
     /// Sets append mode for this operation.
     ///
     /// ### Capability
@@ -975,11 +1019,40 @@ pub struct WriteOptions {
     pub chunk: Option<usize>,
 }
 
+impl std::fmt::Debug for WriteOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WriteOptions")
+            .field(
+                "resume_token",
+                &self.resume_token.as_ref().map(|_| "<redacted>"),
+            )
+            .field("append", &self.append)
+            .field("cache_control", &self.cache_control)
+            .field("content_type", &self.content_type)
+            .field("content_disposition", &self.content_disposition)
+            .field("content_encoding", &self.content_encoding)
+            .field("content_language", &self.content_language)
+            .field("user_metadata", &self.user_metadata)
+            .field("expires", &self.expires)
+            .field("checksum", &self.checksum)
+            .field("if_match", &self.if_match)
+            .field("if_none_match", &self.if_none_match)
+            .field("if_version_match", &self.if_version_match)
+            .field("if_version_not_match", &self.if_version_not_match)
+            .field("if_not_exists", &self.if_not_exists)
+            .field("if_not_changed", &self.if_not_changed)
+            .field("concurrent", &self.concurrent)
+            .field("chunk", &self.chunk)
+            .finish()
+    }
+}
+
 /// Options for one complete source object in a composition.
 ///
 /// These options select or constrain the source object. They do not apply to
 /// the destination object.
 #[derive(Debug, Clone, Default, Eq, PartialEq)]
+#[non_exhaustive]
 pub struct ComposeSourceOptions {
     /// Compose this version of the source object.
     ///
@@ -1011,6 +1084,7 @@ pub struct ComposeSourceOptions {
 /// Metadata fields apply only to the destination. Conditions check the
 /// destination object and follow the matching [`WriteOptions`] contracts.
 #[derive(Debug, Clone, Default, Eq, PartialEq)]
+#[non_exhaustive]
 pub struct ComposeOptions {
     /// Sets Cache-Control metadata on the destination object.
     pub cache_control: Option<String>,
@@ -1067,6 +1141,7 @@ pub struct ComposeOptions {
 /// See the [conditional operation specification][crate::docs::specs::conditional_operations]
 /// for the complete cross-operation contract.
 #[derive(Debug, Clone, Default, Eq, PartialEq)]
+#[non_exhaustive]
 pub struct CopyOptions {
     /// Copy only when no file exists at the destination path.
     ///
@@ -1185,6 +1260,28 @@ pub struct CopyOptions {
     /// a best-effort basis. Stat the destination to verify the stored value.
     pub content_language: Option<String>,
 
+    /// Request the destination's Content-Disposition when replacing metadata.
+    ///
+    /// Use a value such as `inline` or `attachment; filename="report.pdf"`.
+    /// Requires [`Self::replace_metadata`]. The service applies this field on
+    /// a best-effort basis. Stat the destination to verify the stored value.
+    pub content_disposition: Option<String>,
+
+    /// Request the destination's Content-Encoding when replacing metadata.
+    ///
+    /// Use a value such as `gzip` or `br`. OpenDAL does not encode the copied
+    /// bytes; the value describes the encoding the source content already has.
+    /// Requires [`Self::replace_metadata`]. The service applies this field on
+    /// a best-effort basis. Stat the destination to verify the stored value.
+    pub content_encoding: Option<String>,
+
+    /// Request the destination's Cache-Control when replacing metadata.
+    ///
+    /// Use a value such as `max-age=3600` or `no-store`.
+    /// Requires [`Self::replace_metadata`]. The service applies this field on
+    /// a best-effort basis. Stat the destination to verify the stored value.
+    pub cache_control: Option<String>,
+
     /// Asserted complete content length of the source object.
     ///
     /// OpenDAL may trust this value without reading source metadata. It can use
@@ -1234,6 +1331,7 @@ pub struct CopyOptions {
 /// See the [conditional operation specification][crate::docs::specs::conditional_operations]
 /// for the complete cross-operation contract.
 #[derive(Debug, Clone, Default, Eq, PartialEq)]
+#[non_exhaustive]
 pub struct RenameOptions {
     /// Rename only when no file exists at the destination path.
     ///
@@ -1256,6 +1354,7 @@ pub struct RenameOptions {
 /// See the [conditional operation specification][crate::docs::specs::conditional_operations]
 /// for the complete cross-operation contract.
 #[derive(Debug, Clone, Default, Eq, PartialEq)]
+#[non_exhaustive]
 pub struct RestoreOptions {
     /// Restore this historical version as the current version.
     ///

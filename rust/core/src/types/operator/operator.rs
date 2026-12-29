@@ -183,14 +183,11 @@ use crate::*;
 ///         .await?;
 ///
 ///     // The same to:
-///     let bs = op
-///         .read_options("hello.txt", options::ReadOptions {
-///             range: (0..8 * 1024 * 1024).into(),
-///             chunk: Some(1024 * 1024),
-///             concurrent: 4,
-///             ..Default::default()
-///         })
-///         .await?;
+///     let mut options = options::ReadOptions::default();
+///     options.range = (0..8 * 1024 * 1024).into();
+///     options.chunk = Some(1024 * 1024);
+///     options.concurrent = 4;
+///     let bs = op.read_options("hello.txt", options).await?;
 ///
 ///     Ok(())
 /// }
@@ -532,12 +529,9 @@ impl Operator {
     /// use opendal_core::ErrorKind;
     /// #
     /// # async fn test(op: Operator) -> Result<()> {
-    /// let res = op
-    ///     .stat_options("test", options::StatOptions {
-    ///         if_match: Some("<etag>".to_string()),
-    ///         ..Default::default()
-    ///     })
-    ///     .await;
+    /// let mut options = options::StatOptions::default();
+    /// options.if_match = Some("<etag>".to_string());
+    /// let res = op.stat_options("test", options).await;
     /// if let Err(e) = res {
     ///     if e.kind() == ErrorKind::ConditionNotMatch {
     ///         println!("file exists, but etag mismatch")
@@ -712,12 +706,9 @@ impl Operator {
     /// # use opendal_core::Operator;
     /// use opendal_core::options;
     /// # async fn test(op: Operator) -> Result<()> {
-    /// let bs = op
-    ///     .read_options("path/to/file", options::ReadOptions {
-    ///         range: (0..10).into(),
-    ///         ..Default::default()
-    ///     })
-    ///     .await?;
+    /// let mut options = options::ReadOptions::default();
+    /// options.range = (0..10).into();
+    /// let bs = op.read_options("path/to/file", options).await?;
     /// # Ok(())
     /// # }
     /// ```
@@ -848,12 +839,9 @@ impl Operator {
     /// # use opendal_core::Operator;
     /// use opendal_core::options;
     /// # async fn test(op: Operator) -> Result<()> {
-    /// let r = op
-    ///     .reader_options("path/to/file", options::ReaderOptions {
-    ///         version: Some("version_id".to_string()),
-    ///         ..Default::default()
-    ///     })
-    ///     .await?;
+    /// let mut options = options::ReaderOptions::default();
+    /// options.version = Some("version_id".to_string());
+    /// let r = op.reader_options("path/to/file", options).await?;
     /// // Read the first 10 bytes of the file
     /// let data = r.read(0..10).await?;
     /// # Ok(())
@@ -904,8 +892,12 @@ impl Operator {
     ///
     /// ## Streaming Write
     ///
-    /// This method executes a single bulk write operation. For more precise memory management
-    /// or to write data in a streaming fashion, use [`Operator::writer`] instead.
+    /// Pass a buffer or `(reader, start..end)`. Native services that support pull writes
+    /// read this exact range on demand. Keep the source stable across retries and
+    /// use independent concurrency limits on the two operators. Empty ranges write
+    /// zero bytes. Inverted ranges return [`ErrorKind::ConfigInvalid`]. Unsupported
+    /// services, transports, append and write checksums return [`ErrorKind::Unsupported`]
+    /// for reader inputs. Use [`Operator::writer`] to push incremental buffers.
     ///
     /// ## Multipart Uploads
     ///
@@ -924,10 +916,12 @@ impl Operator {
     ///
     /// # async fn test(op: Operator) -> Result<()> {
     /// op.write("path/to/file", vec![0; 4096]).await?;
+    /// let source = op.reader("path/to/file").await?;
+    /// op.write("path/to/slice", (source, 1024..4096)).await?;
     /// # Ok(())
     /// # }
     /// ```
-    pub async fn write(&self, path: &str, bs: impl Into<Buffer>) -> Result<Metadata> {
+    pub async fn write(&self, path: &str, bs: impl Into<WriteInput>) -> Result<Metadata> {
         let bs = bs.into();
         self.write_with(path, bs).await
     }
@@ -941,8 +935,12 @@ impl Operator {
     ///
     /// ## Streaming Write
     ///
-    /// This method executes a single bulk write operation. For more precise memory management
-    /// or to write data in a streaming fashion, use [`Operator::writer`] instead.
+    /// Pass a buffer or `(reader, start..end)`. Native services that support pull writes
+    /// read this exact range on demand. Keep the source stable across retries and
+    /// use independent concurrency limits on the two operators. Empty ranges write
+    /// zero bytes. Inverted ranges return [`ErrorKind::ConfigInvalid`]. Unsupported
+    /// services, transports, append and write checksums return [`ErrorKind::Unsupported`]
+    /// for reader inputs. Use [`Operator::writer`] to push incremental buffers.
     ///
     /// ## Multipart Uploads
     ///
@@ -974,7 +972,7 @@ impl Operator {
     pub fn write_with(
         &self,
         path: &str,
-        bs: impl Into<Buffer>,
+        bs: impl Into<WriteInput>,
     ) -> FutureWrite<impl Future<Output = Result<Metadata>>> {
         let path = normalize_path(path);
         let bs = bs.into();
@@ -997,8 +995,12 @@ impl Operator {
     ///
     /// ## Streaming Write
     ///
-    /// This method executes a single bulk write operation. For more precise memory management
-    /// or to write data in a streaming fashion, use [`Operator::writer`] instead.
+    /// Pass a buffer or `(reader, start..end)`. Native services that support pull writes
+    /// read this exact range on demand. Keep the source stable across retries and
+    /// use independent concurrency limits on the two operators. Empty ranges write
+    /// zero bytes. Inverted ranges return [`ErrorKind::ConfigInvalid`]. Unsupported
+    /// services, transports, append and write checksums return [`ErrorKind::Unsupported`]
+    /// for reader inputs. Use [`Operator::writer`] to push incremental buffers.
     ///
     /// ## Multipart Uploads
     ///
@@ -1016,19 +1018,16 @@ impl Operator {
     /// use opendal_core::options;
     ///
     /// # async fn test(op: Operator) -> Result<()> {
-    /// let _ = op
-    ///     .write_options("path/to/file", vec![0; 4096], options::WriteOptions {
-    ///         if_not_exists: true,
-    ///         ..Default::default()
-    ///     })
-    ///     .await?;
+    /// let mut options = options::WriteOptions::default();
+    /// options.if_not_exists = true;
+    /// let _ = op.write_options("path/to/file", vec![0; 4096], options).await?;
     /// # Ok(())
     /// # }
     /// ```
     pub async fn write_options(
         &self,
         path: &str,
-        bs: impl Into<Buffer>,
+        bs: impl Into<WriteInput>,
         opts: options::WriteOptions,
     ) -> Result<Metadata> {
         let path = normalize_path(path);
@@ -1047,7 +1046,7 @@ impl Operator {
         ctx: OperationContext,
         srv: Servicer,
         path: String,
-        bs: Buffer,
+        bs: WriteInput,
         opts: options::WriteOptions,
     ) -> Result<Metadata> {
         if !validate_path(&path, EntryMode::FILE) {
@@ -1059,6 +1058,54 @@ impl Operator {
             );
         }
 
+        let bs = match bs.0 {
+            WriteInputInner::Buffer(bs) => bs,
+            WriteInputInner::Source(reader, range) => {
+                let size = range.end.checked_sub(range.start).ok_or_else(|| {
+                    Error::new(ErrorKind::ConfigInvalid, "inverted write source range")
+                })?;
+                if opts.resume_token.is_some() {
+                    if opts.append {
+                        return Err(Error::new(
+                            ErrorKind::ConfigInvalid,
+                            "append and resume_token are mutually exclusive",
+                        ));
+                    }
+                    return Err(Error::new(
+                        ErrorKind::Unsupported,
+                        "reader input cannot resume an upload",
+                    ));
+                }
+                if opts.append || opts.checksum.is_some() || cfg!(target_arch = "wasm32") {
+                    return Err(Error::new(
+                        ErrorKind::Unsupported,
+                        "streaming writes require a native target without append or write checksum",
+                    ));
+                }
+                let capability = srv.capability();
+                let (mut args, options) = OpWrite::from_options(&capability, opts)?;
+                args.set_source(size, options, capability);
+                let mut writer = srv.write(&ctx, &path, args.clone())?;
+                let chunk = args.source_chunk()?;
+                let result = async {
+                    let mut start = range.start;
+                    loop {
+                        let end = start + chunk.min(range.end - start);
+                        oio::Write::write_source(&mut writer, reader.clone(), start..end).await?;
+                        if end == range.end {
+                            break;
+                        }
+                        start = end;
+                    }
+                    oio::Write::close(&mut writer).await
+                }
+                .await;
+                if result.is_err() {
+                    let _ = oio::Write::abort(&mut writer).await;
+                }
+                return result;
+            }
+        };
         let mut w = Self::writer_inner(ctx, srv, path, opts).await?;
         if let Err(err) = w.write(bs).await {
             let _ = w.abort().await;
@@ -1193,16 +1240,10 @@ impl Operator {
     /// use bytes::Bytes;
     ///
     /// # async fn test(op: Operator) -> Result<()> {
-    /// let mut w = op
-    ///     .writer_options(
-    ///         "path/to/file",
-    ///         options::WriteOptions {
-    ///             chunk: Some(4 * 1024 * 1024),
-    ///             concurrent: 8,
-    ///           ..Default::default()
-    ///         },
-    ///     )
-    ///     .await?;
+    /// let mut options = options::WriteOptions::default();
+    /// options.chunk = Some(4 * 1024 * 1024);
+    /// options.concurrent = 8;
+    /// let mut w = op.writer_options("path/to/file", options).await?;
     /// w.write(vec![0; 4096]).await?;
     /// w.write(vec![1; 4096]).await?;
     /// w.close().await?;
@@ -1235,8 +1276,7 @@ impl Operator {
         let (args, opts) = OpWrite::from_options(&srv.capability(), opts)
             .map_err(|err| err.with_context("service", srv.info().scheme()))?;
         let write_context = WriteContext::new(ctx, srv, path, args, opts);
-        let w = Writer::new(write_context)?;
-        Ok(w)
+        Writer::new(write_context).await
     }
 
     /// Compose complete source objects into `to` in iteration order.
@@ -1959,11 +1999,9 @@ impl Operator {
     /// use opendal_core::options;
     ///
     /// # async fn test(op: Operator, version: &str) -> Result<()> {
-    /// op.delete_options("path/to/file", options::DeleteOptions {
-    ///     version: Some(version.to_string()),
-    ///     ..Default::default()
-    /// })
-    /// .await?;
+    /// let mut options = options::DeleteOptions::default();
+    /// options.version = Some(version.to_string());
+    /// op.delete_options("path/to/file", options).await?;
     /// # Ok(())
     /// # }
     /// ```
@@ -2128,56 +2166,6 @@ impl Operator {
         Deleter::create_with(ctx, srv, opts.concurrent.max(1))
     }
 
-    /// Recursively delete entries at the given path.
-    ///
-    /// A path ending in `/`, such as `"a/"`, is the only portable way to
-    /// scope deletion to a directory and its descendants. Prefix matching for
-    /// paths without a trailing slash is service-specific. For example, `"a"`
-    /// can also match entries under `"ab/"` on prefix-based services such as
-    /// `memory`.
-    ///
-    /// # Deprecated
-    ///
-    /// This method is deprecated since v0.55.0. Use [`Operator::delete_with`] with
-    /// `recursive(true)` instead.
-    ///
-    /// ## Migration Example
-    ///
-    /// Instead of:
-    /// ```ignore
-    /// op.remove_all("a/").await?;
-    /// ```
-    ///
-    /// Use:
-    /// ```ignore
-    /// op.delete_with("a/").recursive(true).await?;
-    /// ```
-    ///
-    /// # Notes
-    ///
-    /// If underlying services support delete in batch, we will use batch
-    /// delete instead.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// # use anyhow::Result;
-    /// # use futures::io;
-    /// # use opendal_core::Operator;
-    /// #
-    /// # async fn test(op: Operator) -> Result<()> {
-    /// op.remove_all("a/").await?;
-    /// # Ok(())
-    /// # }
-    /// ```
-    #[deprecated(
-        since = "0.55.0",
-        note = "Use `delete_with` with `recursive(true)` instead"
-    )]
-    pub async fn remove_all(&self, path: &str) -> Result<()> {
-        self.delete_with(path).recursive(true).await
-    }
-
     /// List entries whose paths start with the given prefix `path`.
     ///
     /// # Semantics
@@ -2240,7 +2228,7 @@ impl Operator {
     ///
     /// See [`options::ListOptions`] for the full set. Common knobs:
     /// - Traversal: `recursive` toggles recursive listing under the prefix. A `glob` pattern filters entries and determines how deeply to traverse.
-    /// - Pagination: `limit` and `start_after` tune page size and resume positions (backend dependent).
+    /// - Pagination: `limit` hints at page size. Use `start_after` for a key or `resume_token` for a saved checkpoint.
     /// - Versioning: `versions` / `deleted` ask versioned backends to return extra entries.
     ///
     /// # Examples
@@ -2303,12 +2291,9 @@ impl Operator {
     /// use opendal_core::EntryMode;
     /// use opendal_core::Operator;
     /// # async fn test(op: Operator) -> Result<()> {
-    /// let mut entries = op
-    ///     .list_options("path/to/prefix", options::ListOptions {
-    ///         recursive: true,
-    ///         ..Default::default()
-    ///     })
-    ///     .await?;
+    /// let mut options = options::ListOptions::default();
+    /// options.recursive = true;
+    /// let mut entries = op.list_options("path/to/prefix", options).await?;
     /// for entry in entries {
     ///     match entry.metadata().mode() {
     ///         EntryMode::FILE => {
@@ -2388,6 +2373,9 @@ impl Operator {
     /// # Options
     ///
     /// See [`options::ListOptions`] for traversal, pagination, and versioning.
+    /// A supporting lister can save its position with [`Lister::resume_token`].
+    /// Resume with the same path and options, replacing any `start_after` with
+    /// the saved token.
     /// As with [`Operator::lister`], metadata completion can add per-entry I/O.
     ///
     /// # Examples
@@ -2448,12 +2436,9 @@ impl Operator {
     /// use opendal_core::EntryMode;
     /// use opendal_core::Operator;
     /// # async fn test(op: Operator) -> Result<()> {
-    /// let mut lister = op
-    ///     .lister_options("path/to/dir/", options::ListOptions {
-    ///         recursive: true,
-    ///         ..Default::default()
-    ///     })
-    ///     .await?;
+    /// let mut options = options::ListOptions::default();
+    /// options.recursive = true;
+    /// let mut lister = op.lister_options("path/to/dir/", options).await?;
     /// while let Some(mut entry) = lister.try_next().await? {
     ///     match entry.metadata().mode() {
     ///         EntryMode::FILE => {
@@ -2482,9 +2467,11 @@ impl Operator {
         path: String,
         opts: options::ListOptions,
     ) -> Result<Lister> {
-        let args = OpList::from_options(&srv.capability(), opts)
+        let capability = srv.capability();
+        let args = OpList::from_options(&capability, opts)
             .map_err(|err| err.with_context("service", srv.info().scheme()))?;
-        Lister::create(ctx, srv, &path, args)
+        let lister = srv.list(&ctx, &path, args)?;
+        Ok(Lister::new(lister, capability.list_with_resume_token()))
     }
 }
 
@@ -2511,19 +2498,24 @@ impl Operator {
         self.presign_stat_with(path, expire).await
     }
 
-    /// Presign an operation for stat(head).
+    /// Presign a stat request with [`options::StatOptions`].
+    ///
+    /// Returns [`ErrorKind::Unsupported`] if the service lacks [`Capability::presign_stat`]
+    /// or cannot presign the requested version or conditions. Send the returned
+    /// headers with the request so the service can evaluate the conditions.
     ///
     /// # Example
     ///
     /// ```
-    /// use anyhow::Result;
-    /// use futures::io;
-    /// use opendal_core::Operator;
-    /// use std::time::Duration;
-    ///
-    /// async fn test(op: Operator) -> Result<()> {
-    ///     let signed_req = op.presign_stat_with("test",Duration::from_secs(3600)).override_content_disposition("attachment; filename=\"othertext.txt\"").await?;
-    /// #    Ok(())
+    /// # use opendal_core::{Operator, Result};
+    /// # use std::time::Duration;
+    /// # async fn test(op: Operator) -> Result<()> {
+    /// let request = op
+    ///     .presign_stat_with("file", Duration::from_secs(60))
+    ///     .version("v1")
+    ///     .checksum(true)
+    ///     .await?;
+    /// # Ok(())
     /// # }
     /// ```
     pub fn presign_stat_with(
@@ -2557,14 +2549,11 @@ impl Operator {
     /// use std::time::Duration;
     ///
     /// async fn test(op: Operator) -> Result<()> {
-    ///     let signed_req = op.presign_stat_options(
-    ///         "test",
-    ///         Duration::from_secs(3600),
-    ///         options::StatOptions {
-    ///             if_match: Some("<etag>".to_string()),
-    ///             ..Default::default()
-    ///         }
-    ///     ).await?;
+    ///     let mut options = options::StatOptions::default();
+    ///     options.if_match = Some("<etag>".to_string());
+    ///     let signed_req = op
+    ///         .presign_stat_options("test", Duration::from_secs(3600), options)
+    ///         .await?;
     ///     let req: http::Request<()> = signed_req.into();
     ///
     /// #    Ok(())
@@ -2690,14 +2679,11 @@ impl Operator {
     /// use std::time::Duration;
     ///
     /// async fn test(op: Operator) -> Result<()> {
-    ///     let signed_req = op.presign_read_options(
-    ///         "file",
-    ///         Duration::from_secs(3600),
-    ///         options::ReadOptions {
-    ///             override_content_disposition: Some("attachment; filename=\"othertext.txt\"".to_string()),
-    ///             ..Default::default()
-    ///         }
-    ///     ).await?;
+    ///     let mut options = options::ReadOptions::default();
+    ///     options.override_content_disposition = Some("attachment; filename=\"othertext.txt\"".to_string());
+    ///     let signed_req = op
+    ///         .presign_read_options("file", Duration::from_secs(3600), options)
+    ///         .await?;
     ///     let req: http::Request<()> = signed_req.into();
     ///
     /// #    Ok(())
@@ -2826,16 +2812,13 @@ impl Operator {
     /// use std::time::Duration;
     ///
     /// async fn test(op: Operator) -> Result<()> {
-    ///     let signed_req = op.presign_write_options(
-    ///         "file",
-    ///         Duration::from_secs(3600),
-    ///         options::WriteOptions {
-    ///             content_type: Some("application/json".to_string()),
-    ///             cache_control: Some("max-age=3600".to_string()),
-    ///             if_not_exists: true,
-    ///             ..Default::default()
-    ///         }
-    ///     ).await?;
+    ///     let mut options = options::WriteOptions::default();
+    ///     options.content_type = Some("application/json".to_string());
+    ///     options.cache_control = Some("max-age=3600".to_string());
+    ///     options.if_not_exists = true;
+    ///     let signed_req = op
+    ///         .presign_write_options("file", Duration::from_secs(3600), options)
+    ///         .await?;
     ///     let req: http::Request<()> = signed_req.into();
     ///
     /// #    Ok(())
@@ -2907,7 +2890,11 @@ impl Operator {
         self.presign_delete_with(path, expire).await
     }
 
-    /// Presign an operation for delete without extra options.
+    /// Presign a single-file delete with version or conditional options.
+    ///
+    /// Returns [`ErrorKind::Unsupported`] if the service lacks [`Capability::presign_delete`]
+    /// or cannot presign the requested version or conditions. Send the returned
+    /// headers with the request so the service can evaluate the conditions.
     pub fn presign_delete_with(
         &self,
         path: &str,
@@ -2928,7 +2915,8 @@ impl Operator {
     ///
     /// # Options
     ///
-    /// Visit [`options::DeleteOptions`] for all available options.
+    /// See [`options::DeleteOptions`] for version and conditional options.
+    /// Presigning a recursive delete returns [`ErrorKind::Unsupported`].
     ///
     /// # Example
     ///
@@ -2939,13 +2927,9 @@ impl Operator {
     /// use std::time::Duration;
     ///
     /// async fn test(op: Operator) -> Result<()> {
-    ///     let signed_req = op.presign_delete_options(
-    ///         "path/to/file",
-    ///         Duration::from_secs(3600),
-    ///         options::DeleteOptions {
-    ///             ..Default::default()
-    ///         }
-    ///     ).await?;
+    ///     let signed_req = op
+    ///         .presign_delete_options("path/to/file", Duration::from_secs(3600), options::DeleteOptions::default())
+    ///         .await?;
     ///     let req: http::Request<()> = signed_req.into();
     ///
     /// #    Ok(())

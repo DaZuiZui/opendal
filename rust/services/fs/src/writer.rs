@@ -652,9 +652,10 @@ impl FsWriter<Arc<PositionFile>> {
             EntryMode::DIR => MetadataBuilder::dir(),
             EntryMode::Unknown => MetadataBuilder::unknown(),
         };
-        meta.last_modified(Timestamp::try_from(
-            file_meta.modified().map_err(new_std_io_error)?,
-        )?);
+        meta.last_modified(
+            Timestamp::try_from(file_meta.modified().map_err(new_std_io_error)?)
+                .map_err(new_timestamp_error)?,
+        );
         Ok(meta.build())
     }
 }
@@ -778,9 +779,10 @@ impl oio::Write for FsWriter<Option<tokio::fs::File>> {
             // Read metadata before publication so a retry still has a staging file.
             let file_meta = f.metadata().await.map_err(new_std_io_error)?;
             let mut meta = MetadataBuilder::file(file_meta.len());
-            meta.last_modified(Timestamp::try_from(
-                file_meta.modified().map_err(new_std_io_error)?,
-            )?);
+            meta.last_modified(
+                Timestamp::try_from(file_meta.modified().map_err(new_std_io_error)?)
+                    .map_err(new_timestamp_error)?,
+            );
             Ok(meta.build())
         }
         .await;
@@ -1261,13 +1263,11 @@ mod tests {
 
         let expected = HashMap::from([("key".to_string(), "value".to_string())]);
         let capability = Capability::new().with_write_with_user_metadata(true);
-        let (op_write, _) = OpWrite::from_options(
-            &capability,
-            options::WriteOptions {
-                user_metadata: Some(expected.clone()),
-                ..Default::default()
-            },
-        )
+        let (op_write, _) = OpWrite::from_options(&capability, {
+            let mut options = options::WriteOptions::default();
+            options.user_metadata = Some(expected.clone());
+            options
+        })
         .unwrap();
         let writer = FsWriter::create(&core, "file", &op_write).await.unwrap();
         oio::PositionWrite::write_all_at(&writer, 0, Buffer::from("data"))
@@ -1625,13 +1625,12 @@ mod tests {
 
             let core = test_core(&root, None);
             let capability = Capability::new().with_write_with_user_metadata(true);
-            let (with_meta, _) = OpWrite::from_options(
-                &capability,
-                options::WriteOptions {
-                    user_metadata: Some(HashMap::from([("owner".to_string(), "old".to_string())])),
-                    ..Default::default()
-                },
-            )
+            let (with_meta, _) = OpWrite::from_options(&capability, {
+                let mut options = options::WriteOptions::default();
+                options.user_metadata =
+                    Some(HashMap::from([("owner".to_string(), "old".to_string())]));
+                options
+            })
             .unwrap();
 
             for (name, op_write) in [

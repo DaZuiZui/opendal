@@ -183,7 +183,7 @@ pub fn generate(workspace_dir: &Path, services: &Services) -> Result<()> {
 
 pub fn extract_all(workspace_dir: &Path, services: &Services) -> Result<CapabilitiesOutput> {
     let manifest =
-        capability::parse_manifest(&workspace_dir.join("rust/core/src/types/capability.rs"))?;
+        capability::parse_core_manifest(&workspace_dir.join("rust/core/src/types/capability.rs"))?;
     let fields = manifest
         .fields
         .iter()
@@ -328,32 +328,31 @@ fn parse_declaration(
             ManifestKind::Bit { index } => {
                 debug_assert!(*index < 128);
                 let doc = match (rel_path, field, service) {
-                    ("rust/services/s3/src/backend.rs", _, preset)
-                        if extract_field_or_ident(value).as_deref() == Some("s3_can_version") =>
+                    ("rust/services/s3/src/backend.rs", _, scheme)
+                        if extract_field_or_ident(value).as_deref()
+                            == Some("s3_can_target_version") =>
                     {
-                        (preset != "garage")
-                            .then(|| NativeBoolDoc::Conditional(STANDARD_S3_BUCKETS.to_string()))
+                        let condition = if scheme == "s3" {
+                            "General-purpose S3 buckets except Garage"
+                        } else {
+                            STANDARD_S3_BUCKETS
+                        };
+                        Some(NativeBoolDoc::Conditional(condition.to_string()))
                     }
-                    ("rust/services/s3/src/backend.rs", "write_with_checksum", preset)
-                        if preset != "s3" =>
-                    {
-                        matches!(
-                            preset,
-                            "ceph-rgw"
-                                | "garage"
-                                | "minio"
-                                | "rustfs"
-                                | "seaweedfs"
-                                | "swift-s3api"
-                        )
-                        .then_some(NativeBoolDoc::Supported(true))
+                    (
+                        "rust/services/s3/src/backend.rs",
+                        "write_with_checksum"
+                        | "list_with_resume_token"
+                        | "write_with_resume_token",
+                        preset,
+                    ) if preset != "s3" => None,
+                    ("rust/services/s3/src/backend.rs", "file_and_dir_coexist", "s3") => {
+                        Some(NativeBoolDoc::Conditional(
+                            "General-purpose S3 buckets except MinIO and SeaweedFS".to_string(),
+                        ))
                     }
-                    ("rust/services/s3/src/backend.rs", "file_and_dir_coexist", "s3") => Some(
-                        NativeBoolDoc::Conditional("General-purpose S3 buckets".to_string()),
-                    ),
-                    ("rust/services/s3/src/backend.rs", "file_and_dir_coexist", preset) => {
-                        (!matches!(preset, "minio" | "seaweedfs"))
-                            .then_some(NativeBoolDoc::Supported(true))
+                    ("rust/services/s3/src/backend.rs", "file_and_dir_coexist", _) => {
+                        Some(NativeBoolDoc::Supported(true))
                     }
                     _ => eval_bool_field(value, rel_path)?,
                 };
@@ -675,9 +674,18 @@ fn describe_bool_condition(expr: &Expr, rel_path: &str) -> Result<String> {
                 if ident == "s3_write_can_multi" {
                     return Ok("When `checksum_algorithm` is not `md5`".to_string());
                 }
+                if ident == "s3_can_resume_write" {
+                    return Ok(
+                        "General-purpose S3 buckets without a provider or MD5 configuration"
+                            .to_string(),
+                    );
+                }
+                if ident == "s3_can_resume_list" {
+                    return Ok("General-purpose S3 buckets without a provider".to_string());
+                }
                 if ident == "s3_can_checksum" {
                     return Ok(
-                        "General-purpose S3 buckets, or signed non-append CRC32C writes to S3 Express One Zone directory buckets"
+                        "General-purpose S3 buckets without a provider, Ceph RGW, Garage, MinIO, RustFS, SeaweedFS, Swift S3 API, or signed non-append CRC32C writes to S3 Express One Zone directory buckets"
                             .to_string(),
                     );
                 }
@@ -946,7 +954,7 @@ mod tests {
         let out = extract_all(&workspace, &services).expect("all service capabilities must parse");
         assert_eq!(out.services.len(), services.len());
         let manifest =
-            capability::parse_manifest(&workspace.join("rust/core/src/types/capability.rs"))
+            capability::parse_core_manifest(&workspace.join("rust/core/src/types/capability.rs"))
                 .unwrap();
         assert_eq!(
             out.fields.len(),
@@ -967,12 +975,35 @@ mod tests {
             s3.native.get("shared"),
             Some(&NativeBoolDoc::Supported(true))
         );
-        assert_eq!(
-            s3.native.get("stat_with_version"),
-            Some(&NativeBoolDoc::Conditional(
-                "Standard S3 buckets (not S3 Express One Zone)".to_string()
-            ))
-        );
+        for field in [
+            "stat_with_version",
+            "read_with_version",
+            "delete_with_version",
+        ] {
+            assert_eq!(
+                s3.native.get(field),
+                Some(&NativeBoolDoc::Conditional(
+                    "General-purpose S3 buckets except Garage".to_string()
+                )),
+                "{field}"
+            );
+        }
+        for field in [
+            "copy_with_source_version",
+            "list_with_versions",
+            "list_with_deleted",
+            "restore",
+            "restore_with_version",
+            "restore_with_if_not_exists",
+        ] {
+            assert_eq!(
+                s3.native.get(field),
+                Some(&NativeBoolDoc::Conditional(
+                    "Standard S3 buckets (not S3 Express One Zone)".to_string()
+                )),
+                "{field}"
+            );
+        }
         assert_eq!(
             s3.native.get("write_can_copy_from"),
             Some(&NativeBoolDoc::Conditional(
@@ -982,21 +1013,18 @@ mod tests {
         assert_eq!(
             s3.native.get("write_with_checksum"),
             Some(&NativeBoolDoc::Conditional(
-                "General-purpose S3 buckets, or signed non-append CRC32C writes to S3 Express One Zone directory buckets"
+                "General-purpose S3 buckets without a provider, Ceph RGW, Garage, MinIO, RustFS, SeaweedFS, Swift S3 API, or signed non-append CRC32C writes to S3 Express One Zone directory buckets"
                     .to_string()
             ))
         );
-        for scheme in [
-            "ceph-rgw",
-            "garage",
-            "minio",
-            "rustfs",
-            "seaweedfs",
-            "swift-s3api",
-        ] {
+        for scheme in ["r2", "oci", "supabase"] {
             let preset = out.services.iter().find(|s| s.scheme == scheme).unwrap();
+            assert!(
+                !preset.native.contains_key("write_with_checksum"),
+                "{scheme}"
+            );
             assert_eq!(
-                preset.native.get("write_with_checksum"),
+                preset.native.get("file_and_dir_coexist"),
                 Some(&NativeBoolDoc::Supported(true)),
                 "{scheme}"
             );
@@ -1008,35 +1036,10 @@ mod tests {
         assert_eq!(
             s3.native.get("file_and_dir_coexist"),
             Some(&NativeBoolDoc::Conditional(
-                "General-purpose S3 buckets".to_string()
+                "General-purpose S3 buckets except MinIO and SeaweedFS".to_string()
             ))
         );
-        let garage = out.services.iter().find(|s| s.scheme == "garage").unwrap();
-        for field in [
-            "stat_with_version",
-            "read_with_version",
-            "delete_with_version",
-        ] {
-            assert!(!garage.native.contains_key(field), "{field}");
-        }
-        for field in [
-            "copy_with_source_version",
-            "list_with_versions",
-            "list_with_deleted",
-            "restore",
-            "restore_with_version",
-            "restore_with_if_not_exists",
-        ] {
-            assert_eq!(garage.native.get(field), s3.native.get(field), "{field}");
-        }
-        assert!(garage.native.contains_key("list_with_recursive"));
-        for scheme in ["minio", "seaweedfs"] {
-            let preset = out.services.iter().find(|s| s.scheme == scheme).unwrap();
-            assert!(
-                !preset.native.contains_key("file_and_dir_coexist"),
-                "{scheme}"
-            );
-        }
+
         assert_eq!(
             s3.limits.get("write_multi_min_size"),
             Some(&LimitValueDoc {

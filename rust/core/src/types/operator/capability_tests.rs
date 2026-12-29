@@ -288,7 +288,7 @@ async fn test_stat_honors_capability_override() -> Result<()> {
     )
     .await?;
 
-    let timestamp = Timestamp::from_second(1)?;
+    let timestamp = Timestamp::from_second(1).unwrap();
     assert_override_rejects(
         Capability::new()
             .with_stat(true)
@@ -506,6 +506,30 @@ async fn test_stat() {
 }
 
 #[tokio::test]
+async fn write_resume_requires_support_and_conflicts_with_append() -> Result<()> {
+    let op = Operator::new(services::Memory::default())?;
+    let err = op
+        .writer_with("path")
+        .resume_token("private")
+        .await
+        .unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::Unsupported);
+    assert_eq!(
+        op.writer("path").await?.resume_token().unwrap_err().kind(),
+        ErrorKind::Unsupported
+    );
+    let err = op
+        .write_with("path", "data")
+        .append(true)
+        .resume_token("private")
+        .await
+        .unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::ConfigInvalid);
+    assert!(!format!("{err:?}").contains("private"));
+    Ok(())
+}
+
+#[tokio::test]
 async fn test_write_with() {
     let op = new_test_operator(
         Capability::new()
@@ -641,6 +665,30 @@ async fn test_delete() {
 #[tokio::test]
 async fn test_list() {
     let op = new_test_operator(Capability::new().with_list(true));
+    let err = op
+        .list_with("path/")
+        .resume_token("private")
+        .await
+        .unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::Unsupported);
+    let err = op
+        .list_with("path/")
+        .start_after("key")
+        .resume_token("private")
+        .await
+        .unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::ConfigInvalid);
+    assert!(!format!("{err:?}").contains("private"));
+    let mut stream = op.lister("path/").await.unwrap();
+    assert_eq!(
+        stream.resume_token().unwrap_err().kind(),
+        ErrorKind::Unsupported
+    );
+    assert!(futures::StreamExt::next(&mut stream).await.is_none());
+    assert_eq!(
+        stream.resume_token().unwrap_err().kind(),
+        ErrorKind::Unsupported
+    );
     let err = op.list_with("path/").recursive(true).await.unwrap_err();
     assert_eq!(err.kind(), ErrorKind::Unsupported);
     assert!(err.message().contains("recursive"));
@@ -891,6 +939,18 @@ async fn test_copy_metadata_options_and_error_order() -> Result<()> {
             content_language: Some("en".to_owned()),
             ..Default::default()
         },
+        options::CopyOptions {
+            content_disposition: Some("attachment".to_owned()),
+            ..Default::default()
+        },
+        options::CopyOptions {
+            content_encoding: Some("gzip".to_owned()),
+            ..Default::default()
+        },
+        options::CopyOptions {
+            cache_control: Some("no-cache".to_owned()),
+            ..Default::default()
+        },
     ] {
         for to in ["same", "other"] {
             let copy = op.copy_options("/same", to, options.clone()).await;
@@ -935,6 +995,9 @@ async fn test_copy_metadata_options_and_error_order() -> Result<()> {
         .replace_metadata(true)
         .content_type("text/plain")
         .content_language("en")
+        .content_disposition("attachment")
+        .content_encoding("gzip")
+        .cache_control("no-cache")
         .await?;
     op.copier_with("same", "same")
         .replace_metadata(true)
@@ -1248,15 +1311,9 @@ async fn test_presign_conditions_validate_against_capabilities() {
     assert!(err.to_string().contains("if_match"));
 
     let err = op
-        .presign_delete_options(
-            "path",
-            std::time::Duration::from_secs(60),
-            options::DeleteOptions {
-                if_none_match: Some("etag".to_string()),
-                if_version_not_match: Some("version".to_string()),
-                ..Default::default()
-            },
-        )
+        .presign_delete_with("path", Duration::from_secs(60))
+        .if_none_match("etag")
+        .if_version_not_match("version")
         .await
         .expect_err("presign_delete rejects unsupported delete conditions");
     assert_eq!(err.kind(), ErrorKind::Unsupported);
@@ -1341,14 +1398,16 @@ async fn test_presign_conditions_validate_against_capabilities() {
             .with_delete_with_if_match(true),
     );
     let err = op
-        .presign_delete_options(
-            "path",
-            std::time::Duration::from_secs(60),
-            options::DeleteOptions {
-                if_not_changed: Some(metadata),
-                ..Default::default()
-            },
-        )
+        .presign_delete_with("path", Duration::from_secs(60))
+        .if_not_changed(&metadata)
+        .if_match("other")
+        .await
+        .expect_err("explicit ETag conflicts with the metadata");
+    assert_eq!(err.kind(), ErrorKind::ConditionNotMatch);
+
+    let err = op
+        .presign_delete_with("path", Duration::from_secs(60))
+        .if_not_changed(&metadata)
         .await
         .expect_err("mock service rejects presign");
     assert!(err.to_string().contains("operation is not supported"));
@@ -1591,61 +1650,17 @@ async fn test_presign_stat_and_read_validate_all_options_and_honor_override() {
             .with_presign_stat(true)
             .with_presign_read(true),
     );
-    for (name, stat_opts) in [
-        (
-            "version",
-            options::StatOptions {
-                version: Some("v1".to_string()),
-                ..Default::default()
-            },
-        ),
-        (
-            "if_match",
-            options::StatOptions {
-                if_match: Some("etag".to_string()),
-                ..Default::default()
-            },
-        ),
-        (
-            "if_none_match",
-            options::StatOptions {
-                if_none_match: Some("etag".to_string()),
-                ..Default::default()
-            },
-        ),
-        (
-            "if_version_match",
-            options::StatOptions {
-                if_version_match: Some("v1".to_string()),
-                ..Default::default()
-            },
-        ),
-        (
-            "if_version_not_match",
-            options::StatOptions {
-                if_version_not_match: Some("v1".to_string()),
-                ..Default::default()
-            },
-        ),
-        (
-            "if_modified_since",
-            options::StatOptions {
-                if_modified_since: Some(since),
-                ..Default::default()
-            },
-        ),
-        (
-            "if_unmodified_since",
-            options::StatOptions {
-                if_unmodified_since: Some(since),
-                ..Default::default()
-            },
-        ),
+    let stat = || op.presign_stat_with("path", Duration::from_secs(60));
+    for (name, request) in [
+        ("version", stat().version("v1")),
+        ("if_match", stat().if_match("etag")),
+        ("if_none_match", stat().if_none_match("etag")),
+        ("if_version_match", stat().if_version_match("v1")),
+        ("if_version_not_match", stat().if_version_not_match("v1")),
+        ("if_modified_since", stat().if_modified_since(since)),
+        ("if_unmodified_since", stat().if_unmodified_since(since)),
     ] {
-        let err = op
-            .presign_stat_options("path", std::time::Duration::from_secs(60), stat_opts)
-            .await
-            .expect_err(name);
+        let err = request.await.expect_err(name);
         assert_eq!(err.kind(), ErrorKind::Unsupported, "{name}: {err}");
         assert!(err.to_string().contains(name), "{name}: {err}");
     }

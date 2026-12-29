@@ -56,6 +56,20 @@ Add `.if_not_exists(true)` when a selected version must not overwrite an
 object recreated by another writer. This condition requires an explicit
 version.
 
+## Resume a multipart upload
+
+General-purpose buckets with no `provider` set and multipart writes enabled
+support `write_with_resume_token`. Grant `s3:ListMultipartUploadParts` to
+resume and `s3:AbortMultipartUpload` to discard a session. Configure an
+incomplete-upload lifecycle rule to clean up sessions lost before the caller
+can save a checkpoint.
+
+Save the token once `Writer::resume_token()` returns one. Reopen with the same
+path, options and stable source. S3 lists the uploaded parts before the writer
+returns. Seek to the new writer's `position()` and replay the rest, including
+any part smaller than 5 MiB and all parts after a gap. A position of zero
+requires replay from the beginning. To discard the upload, call `abort()`.
+
 ## Write verification
 
 On general-purpose AWS S3 buckets, use [`opendal_core::WriteChecksum::Any`] or
@@ -71,9 +85,7 @@ single PUT and multipart upload. Directory buckets reject other requested
 algorithms with [`opendal_core::ErrorKind::Unsupported`].
 
 OpenDAL returns `Unsupported` for checksum intents on append writes and on
-S3 Express presigned writes. The MinIO, SeaweedFS, and Ceph RADOS Gateway
-presets also accept write checksum intents. See each preset's documentation
-for its supported algorithms and server behavior.
+S3 Express presigned writes. See the compatible services section for provider-specific checksum support.
 
 A per-write intent takes precedence over [`crate::S3Config::checksum_algorithm`]
 for HTTP checksum headers. The configured algorithm still disables native writer

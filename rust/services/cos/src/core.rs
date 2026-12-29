@@ -188,11 +188,11 @@ impl CosCore {
         }
 
         if let Some(if_modified_since) = args.if_modified_since() {
-            req = req.header(IF_MODIFIED_SINCE, if_modified_since.format_http_date());
+            req = req.header(IF_MODIFIED_SINCE, format_http_date(if_modified_since));
         }
 
         if let Some(if_unmodified_since) = args.if_unmodified_since() {
-            req = req.header(IF_UNMODIFIED_SINCE, if_unmodified_since.format_http_date());
+            req = req.header(IF_UNMODIFIED_SINCE, format_http_date(if_unmodified_since));
         }
 
         let req = req
@@ -310,11 +310,11 @@ impl CosCore {
         }
 
         if let Some(if_modified_since) = args.if_modified_since() {
-            req = req.header(IF_MODIFIED_SINCE, if_modified_since.format_http_date());
+            req = req.header(IF_MODIFIED_SINCE, format_http_date(if_modified_since));
         }
 
         if let Some(if_unmodified_since) = args.if_unmodified_since() {
-            req = req.header(IF_UNMODIFIED_SINCE, if_unmodified_since.format_http_date());
+            req = req.header(IF_UNMODIFIED_SINCE, format_http_date(if_unmodified_since));
         }
 
         let req = req
@@ -908,13 +908,11 @@ mod tests {
     fn test_get_object_request_encodes_version_id() {
         let core = test_cos_core();
         let capability = Capability::default().with_read_with_version(true);
-        let (range, args, _) = OpRead::from_options(
-            &capability,
-            options::ReadOptions {
-                version: Some("a&b".to_owned()),
-                ..Default::default()
-            },
-        )
+        let (range, args, _) = OpRead::from_options(&capability, {
+            let mut options = options::ReadOptions::default();
+            options.version = Some("a&b".to_owned());
+            options
+        })
         .unwrap();
 
         let req = core.cos_get_object_request("file", range, &args).unwrap();

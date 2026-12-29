@@ -103,6 +103,37 @@ impl ConcurrentLimitSemaphore for Arc<Semaphore> {
 /// semaphores. The HTTP request limit is independent of the storage operation
 /// limits.
 ///
+/// # Operations that need multiple permits
+///
+/// An open read stream holds its permit until dropped. Once a writer acquires
+/// a permit, it keeps it across calls until `close` or `abort` succeeds or the
+/// writer is dropped.
+///
+/// ## Seeking from the end of a stream
+///
+/// When a [`FuturesAsyncReader`] seeks from the end of an unbounded range and
+/// the object length is unknown, it can call `stat` while the stream is still
+/// open. With `ConcurrentLimitLayer::new(1)`, the seek deadlocks because
+/// `stat` waits for the only permit, which the stream holds.
+///
+/// Use `ConcurrentLimitLayer::new(1).with_read_concurrent_limit(1)` to give
+/// reads a separate permit and leave the default permit available for `stat`.
+/// If you know the exact length in bytes of the object version being read,
+/// `op.reader_with(path).content_length_hint(length)` avoids this `stat` call.
+///
+/// ## Streaming a copy into a writer
+///
+/// The streaming fallback for [`Writer::copy_from`] can write a chunk to the
+/// destination while the source stream still holds a read permit. With one
+/// shared permit, the destination write then waits forever for that permit.
+///
+/// Separate read and write limits avoid this conflict for a single writer,
+/// but concurrent writers can still deadlock. With one permit of each kind,
+/// one writer can hold the write permit from a previous call and need a read
+/// permit for its next copy. If another writer holds the read permit and is
+/// waiting to write, neither can proceed. With these limits, finish one writer
+/// before starting the next.
+///
 /// # Examples
 ///
 /// The following example adds a concurrent limit layer to an operator:
@@ -295,10 +326,25 @@ where
     S::Permit: Unpin,
 {
     async fn fetch(&self, req: http::Request<Buffer>) -> Result<http::Response<HttpBody>> {
+        self.observe(req, |req| self.inner.fetch(req)).await
+    }
+    async fn fetch_stream(&self, req: http::Request<HttpBody>) -> Result<http::Response<HttpBody>> {
+        self.observe(req, |req| self.inner.fetch_stream(req)).await
+    }
+}
+impl<S: ConcurrentLimitSemaphore> ConcurrentLimitHttpTransport<S>
+where
+    S::Permit: Unpin,
+{
+    async fn observe<B, F: std::future::Future<Output = Result<http::Response<HttpBody>>>>(
+        &self,
+        req: http::Request<B>,
+        send: impl FnOnce(http::Request<B>) -> F,
+    ) -> Result<http::Response<HttpBody>> {
         let semaphore = self.http_semaphore.clone();
         let permit = semaphore.acquire().await;
 
-        let resp = self.inner.fetch(req).await?;
+        let resp = send(req).await?;
         let (parts, body) = resp.into_parts();
         let body = body.map_inner(|s| {
             Box::new(ConcurrentLimitStream::<_, S::Permit> {
@@ -567,6 +613,24 @@ where
         self.inner.write(bs).await
     }
 
+    fn resume_token(&self) -> Result<Option<String>> {
+        self.inner.resume_token()
+    }
+
+    async fn resume(&mut self) -> Result<u64> {
+        self.acquire().await;
+        self.inner.resume().await
+    }
+
+    async fn write_source(
+        &mut self,
+        reader: opendal_core::Reader,
+        range: std::ops::Range<u64>,
+    ) -> Result<()> {
+        self.acquire().await;
+        self.inner.write_source(reader, range).await
+    }
+
     async fn copy_from(&mut self, path: &str, args: OpRead, range: BytesRange) -> Result<()> {
         self.acquire().await;
         self.inner.copy_from(path, args, range).await
@@ -589,6 +653,10 @@ impl<R: oio::List, S: ConcurrentLimitSemaphore> oio::List for ConcurrentLimitWra
 where
     S::Permit: Send + Sync + 'static + Unpin,
 {
+    fn resume_token(&self) -> Result<Option<String>> {
+        self.inner.resume_token()
+    }
+
     async fn next(&mut self) -> Result<Option<oio::Entry>> {
         self.acquire().await;
         self.inner.next().await
@@ -866,10 +934,8 @@ mod tests {
         assert_eq!(error.kind(), ErrorKind::NotFound);
         assert_eq!(read_semaphore.available_permits(), 1);
 
-        let options = options::WriteOptions {
-            if_not_exists: true,
-            ..Default::default()
-        };
+        let mut options = options::WriteOptions::default();
+        options.if_not_exists = true;
         let (args, _) = OpWrite::from_options(&service.capability(), options).unwrap();
         let mut writer = service.write(ctx, "existing", args).unwrap();
         assert_eq!(write_semaphore.available_permits(), 1);

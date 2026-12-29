@@ -319,15 +319,6 @@ impl AzblobBuilder {
         self
     }
 
-    /// Deprecated: Azblob delete batch capability is enabled by default with Azure Blob's 256-operation batch limit.
-    #[deprecated(
-        since = "0.57.0",
-        note = "Azblob delete batch capability is enabled by default with Azure Blob's 256-operation batch limit and this option is no longer needed."
-    )]
-    pub fn batch_max_operations(self, _batch_max_operations: usize) -> Self {
-        self
-    }
-
     /// Skip signature will skip loading credentials and signing requests.
     pub fn skip_signature(mut self) -> Self {
         self.config.skip_signature = true;
@@ -629,6 +620,7 @@ impl AzblobBuilder {
             .with_copy_multi_max_size(Some(AZBLOB_COPY_MAX_BLOCK_SIZE as u64))
             .with_list(true)
             .with_list_with_recursive(true)
+            .with_list_with_resume_token(true)
             .with_list_with_deleted(true)
             .with_presign_stat(azblob_can_presign)
             .with_presign_read(azblob_can_presign_read)
@@ -773,7 +765,7 @@ impl Service for AzblobBackend {
             args.deleted(),
         );
 
-        Ok(oio::PageLister::new(l))
+        oio::PageLister::from_options(l, String::new(), &self.core.capability, &args)
     }
 
     fn copy(
@@ -906,6 +898,44 @@ mod tests {
         assert_eq!(err.kind(), ErrorKind::Unsupported);
     }
 
+    #[tokio::test]
+    async fn list_rejects_invalid_checkpoints_and_unsupported_modes() -> Result<()> {
+        let op = Operator::new(
+            AzblobBuilder::default()
+                .container("test")
+                .endpoint("https://account.blob.core.windows.net")
+                .skip_signature(),
+        )?;
+        let malformed = uuid::Uuid::new_v4().to_string();
+        let err = op
+            .lister_with("")
+            .resume_token(&malformed)
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(err.kind(), ErrorKind::ConfigInvalid);
+        assert!(!format!("{err:?} {err}").contains(&malformed));
+
+        let start = op.lister("").await?.resume_token()?.unwrap();
+        let err = op
+            .lister_with("")
+            .versions(true)
+            .resume_token(&start)
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(err.kind(), ErrorKind::Unsupported);
+        let err = op
+            .lister_with("")
+            .start_after("a")
+            .resume_token(start)
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(err.kind(), ErrorKind::ConfigInvalid);
+        Ok(())
+    }
+
     #[test]
     fn invalid_raw_customer_keys_are_rejected() {
         for len in [0, 16, 31, 33, 64] {
@@ -1022,11 +1052,12 @@ mod tests {
                     .presign_write_options(
                         "path/to/file.txt",
                         std::time::Duration::from_secs(120),
-                        options::WriteOptions {
-                            content_disposition: Some(disposition.to_owned()),
-                            content_encoding: encoding.map(str::to_owned),
-                            content_language: language.map(str::to_owned),
-                            ..Default::default()
+                        {
+                            let mut options = options::WriteOptions::default();
+                            options.content_disposition = Some(disposition.to_owned());
+                            options.content_encoding = encoding.map(str::to_owned);
+                            options.content_language = language.map(str::to_owned);
+                            options
                         },
                     )
                     .await

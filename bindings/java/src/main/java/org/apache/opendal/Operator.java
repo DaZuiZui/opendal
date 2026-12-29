@@ -253,6 +253,20 @@ public class Operator extends NativeObject {
         useHandle(handle -> copy(handle, sourcePath, targetPath));
     }
 
+    /**
+     * Copies a file with the supplied options.
+     *
+     * @param sourcePath the path of the source file
+     * @param targetPath the path of the destination file
+     * @param options the copy options
+     * @throws OpenDALException if options are invalid, an option is unsupported, a condition fails, or the copy fails
+     * @see CopyOptions
+     */
+    public void copy(String sourcePath, String targetPath, CopyOptions options) {
+        Objects.requireNonNull(options, "options");
+        useHandle(handle -> copyWithOptions(handle, sourcePath, targetPath, options));
+    }
+
     public void rename(String sourcePath, String targetPath) {
         useHandle(handle -> rename(handle, sourcePath, targetPath));
     }
@@ -265,10 +279,6 @@ public class Operator extends NativeObject {
     public void rename(String sourcePath, String targetPath, RenameOptions options) {
         Objects.requireNonNull(options, "options");
         useHandle(handle -> renameWithOptions(handle, sourcePath, targetPath, options));
-    }
-
-    public void removeAll(String path) {
-        useHandle(handle -> removeAll(handle, path));
     }
 
     /**
@@ -334,11 +344,11 @@ public class Operator extends NativeObject {
 
     private static native void copy(long op, String sourcePath, String targetPath);
 
+    private static native void copyWithOptions(long op, String sourcePath, String targetPath, CopyOptions options);
+
     private static native void rename(long op, String sourcePath, String targetPath);
 
     private static native void renameWithOptions(long op, String sourcePath, String targetPath, RenameOptions options);
-
-    private static native void removeAll(long op, String path);
 
     private static native Entry[] list(long op, String path, ListOptions options);
 }

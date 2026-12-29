@@ -331,11 +331,11 @@ impl AzblobCore {
         }
 
         if let Some(if_modified_since) = args.if_modified_since() {
-            req = req.header(IF_MODIFIED_SINCE, if_modified_since.format_http_date());
+            req = req.header(IF_MODIFIED_SINCE, format_http_date(if_modified_since));
         }
 
         if let Some(if_unmodified_since) = args.if_unmodified_since() {
-            req = req.header(IF_UNMODIFIED_SINCE, if_unmodified_since.format_http_date());
+            req = req.header(IF_UNMODIFIED_SINCE, format_http_date(if_unmodified_since));
         }
 
         let req = req
@@ -911,11 +911,11 @@ impl AzblobCore {
         }
 
         if let Some(if_modified_since) = args.if_modified_since() {
-            req = req.header(IF_MODIFIED_SINCE, if_modified_since.format_http_date());
+            req = req.header(IF_MODIFIED_SINCE, format_http_date(if_modified_since));
         }
 
         if let Some(if_unmodified_since) = args.if_unmodified_since() {
-            req = req.header(IF_UNMODIFIED_SINCE, if_unmodified_since.format_http_date());
+            req = req.header(IF_UNMODIFIED_SINCE, format_http_date(if_unmodified_since));
         }
 
         let req = req
@@ -1111,7 +1111,7 @@ pub struct PutBlockListRequest {
     pub latest: Vec<String>,
 }
 
-#[derive(Default, Debug, Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(default, rename_all = "PascalCase")]
 pub struct ListBlobsOutput {
     pub blobs: Blobs,
@@ -1215,14 +1215,13 @@ mod tests {
             copy_source(sas(), OpCopy::new()).await,
             (format!("{url}?sv=x&sig=y"), true)
         );
-        let versioned = OpCopy::from_options(
-            &Capability::new().with_copy_with_source_version(true),
-            options::CopyOptions {
-                source_version: Some("v1".to_string()),
-                ..Default::default()
-            },
-        )
-        .unwrap();
+        let versioned =
+            OpCopy::from_options(&Capability::new().with_copy_with_source_version(true), {
+                let mut options = options::CopyOptions::default();
+                options.source_version = Some("v1".to_string());
+                options
+            })
+            .unwrap();
         assert_eq!(
             copy_source(sas(), versioned).await,
             (format!("{url}?versionid=v1&sv=x&sig=y"), true)
@@ -1451,7 +1450,6 @@ mod tests {
             </EnumerationResults>"#,
         );
         let out: ListBlobsOutput = de::from_reader(bs.reader()).expect("must success");
-        println!("{out:?}");
 
         assert_eq!(
             out.blobs
@@ -1552,15 +1550,14 @@ mod tests {
 
         let mut meta = HashMap::new();
         meta.insert("k".to_string(), "v".to_string());
-        let (args, _) = OpWrite::from_options(
-            &Capability::new().with_write_with_user_metadata(true),
-            options::WriteOptions {
-                content_type: Some("application/json".to_owned()),
-                user_metadata: Some(meta),
-                ..Default::default()
-            },
-        )
-        .unwrap();
+        let (args, _) =
+            OpWrite::from_options(&Capability::new().with_write_with_user_metadata(true), {
+                let mut options = options::WriteOptions::default();
+                options.content_type = Some("application/json".to_owned());
+                options.user_metadata = Some(meta);
+                options
+            })
+            .unwrap();
 
         let req = core
             .azblob_complete_put_block_list_request("a.txt", vec![Uuid::nil()], &args)
@@ -1583,15 +1580,13 @@ mod tests {
     #[test]
     fn test_put_block_list_carries_content_disposition_encoding_and_language() {
         let core = test_core();
-        let (args, _) = OpWrite::from_options(
-            &Capability::new(),
-            options::WriteOptions {
-                content_disposition: Some("attachment".to_owned()),
-                content_encoding: Some("gzip".to_owned()),
-                content_language: Some("en-US".to_owned()),
-                ..Default::default()
-            },
-        )
+        let (args, _) = OpWrite::from_options(&Capability::new(), {
+            let mut options = options::WriteOptions::default();
+            options.content_disposition = Some("attachment".to_owned());
+            options.content_encoding = Some("gzip".to_owned());
+            options.content_language = Some("en-US".to_owned());
+            options
+        })
         .unwrap();
 
         let req = core
@@ -1621,14 +1616,13 @@ mod tests {
     #[test]
     fn init_appendable_blob_carries_if_not_exists() {
         let core = test_core();
-        let (args, _) = OpWrite::from_options(
-            &Capability::new().with_write_with_if_not_exists(true),
-            options::WriteOptions {
-                if_not_exists: true,
-                ..Default::default()
-            },
-        )
-        .expect("options must lower");
+        let (args, _) =
+            OpWrite::from_options(&Capability::new().with_write_with_if_not_exists(true), {
+                let mut options = options::WriteOptions::default();
+                options.if_not_exists = true;
+                options
+            })
+            .expect("options must lower");
 
         let req = core
             .azblob_init_appendable_blob_request("a.txt", &args)
@@ -1649,10 +1643,11 @@ mod tests {
             &Capability::new()
                 .with_write_with_if_none_match(true)
                 .with_write_with_user_metadata(true),
-            options::WriteOptions {
-                if_none_match: Some("\"etag-1\"".to_owned()),
-                user_metadata: Some(meta),
-                ..Default::default()
+            {
+                let mut options = options::WriteOptions::default();
+                options.if_none_match = Some("\"etag-1\"".to_owned());
+                options.user_metadata = Some(meta);
+                options
             },
         )
         .expect("options must lower");
@@ -1678,10 +1673,11 @@ mod tests {
             &Capability::new()
                 .with_write_with_if_match(true)
                 .with_write_with_if_none_match(true),
-            options::WriteOptions {
-                if_match: Some("\"etag-1\"".to_owned()),
-                if_none_match: Some("\"etag-2\"".to_owned()),
-                ..Default::default()
+            {
+                let mut options = options::WriteOptions::default();
+                options.if_match = Some("\"etag-1\"".to_owned());
+                options.if_none_match = Some("\"etag-2\"".to_owned());
+                options
             },
         )
         .expect("options must lower");
@@ -1751,10 +1747,11 @@ mod tests {
             &Capability::new()
                 .with_write_with_if_not_exists(true)
                 .with_write_with_if_none_match(true),
-            options::WriteOptions {
-                if_not_exists: true,
-                if_none_match: Some("\"etag-1\"".to_owned()),
-                ..Default::default()
+            {
+                let mut options = options::WriteOptions::default();
+                options.if_not_exists = true;
+                options.if_none_match = Some("\"etag-1\"".to_owned());
+                options
             },
         )
         .expect("write options must lower");
@@ -1775,10 +1772,11 @@ mod tests {
             &Capability::new()
                 .with_copy_with_if_not_exists(true)
                 .with_copy_with_if_none_match(true),
-            options::CopyOptions {
-                if_not_exists: true,
-                if_none_match: Some("\"etag-1\"".to_owned()),
-                ..Default::default()
+            {
+                let mut options = options::CopyOptions::default();
+                options.if_not_exists = true;
+                options.if_none_match = Some("\"etag-1\"".to_owned());
+                options
             },
         )
         .expect("copy options must lower");
@@ -1877,6 +1875,7 @@ pub struct ErrorContext {
     if_not_exists: bool,
     is_append_blob_initialization: bool,
     request_crc64: bool,
+    redact_marker: bool,
 }
 
 impl ErrorContext {
@@ -1887,6 +1886,14 @@ impl ErrorContext {
             if_not_exists: false,
             is_append_blob_initialization: false,
             request_crc64: false,
+            redact_marker: false,
+        }
+    }
+
+    pub(crate) fn for_list(marker: &str) -> Self {
+        Self {
+            redact_marker: !marker.is_empty(),
+            ..Self::new(ServiceOperation("ListBlobs"))
         }
     }
 
@@ -1939,7 +1946,7 @@ pub(crate) fn parse_error_with_code(
     ctx: ErrorContext,
     resp: Response<Buffer>,
 ) -> (Error, Option<String>) {
-    let (parts, body) = resp.into_parts();
+    let (mut parts, body) = resp.into_parts();
     let bs = body.to_bytes();
 
     let bs_content = bs.chunk();
@@ -1988,9 +1995,15 @@ pub(crate) fn parse_error_with_code(
         }
     }
 
-    let message = azblob_error
-        .map(|err| format!("{err:?}"))
-        .unwrap_or_else(|| String::from_utf8_lossy(&bs).into_owned());
+    // Azure can echo the marker in both the request URI and the error body.
+    let message = if ctx.redact_marker {
+        parts.extensions.remove::<http::Uri>();
+        "ListBlobs failed with a continuation marker".to_string()
+    } else {
+        azblob_error
+            .map(|err| format!("{err:?}"))
+            .unwrap_or_else(|| String::from_utf8_lossy(&bs).into_owned())
+    };
 
     let mut err =
         Error::new(kind, &message).with_context("service_operation", ctx.service_operation.0);
